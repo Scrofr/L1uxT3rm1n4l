@@ -1,0 +1,747 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Linux Terminal - Virtual PC</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&display=swap');
+
+        :root {
+            --bg: #0d1117;
+            --fg: #c9d1d9;
+            --green: #39ff14;
+            --red: #ff5555;
+            --blue: #58a6ff;
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'JetBrains Mono', monospace;
+            background: #010409;
+            color: var(--fg);
+            height: 100vh;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+        }
+
+        #toolbar {
+            background: #161b22;
+            padding: 8px 12px;
+            border-bottom: 1px solid #30363d;
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+            z-index: 100;
+        }
+
+        button {
+            background: #21262d;
+            color: var(--fg);
+            border: 1px solid #30363d;
+            padding: 6px 12px;
+            border-radius: 6px;
+            font-family: inherit;
+            font-size: 13px;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        button:hover {
+            background: #30363d;
+            border-color: #58a6ff;
+        }
+
+        #terminal {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            background: var(--bg);
+            padding: 10px;
+            overflow: hidden;
+            position: relative;
+        }
+
+        #output {
+            flex: 1;
+            overflow-y: auto;
+            padding-bottom: 10px;
+            line-height: 1.4;
+            white-space: pre-wrap;
+            word-break: break-all;
+        }
+
+        .line {
+            margin-bottom: 2px;
+        }
+
+        #input-line {
+            display: flex;
+            align-items: flex-start;
+        }
+
+        #prompt {
+            color: var(--green);
+            margin-right: 8px;
+            user-select: none;
+            flex-shrink: 0;
+        }
+
+        #input {
+            background: transparent;
+            border: none;
+            color: var(--fg);
+            font-family: inherit;
+            font-size: inherit;
+            flex: 1;
+            outline: none;
+            caret-color: var(--green);
+            padding: 0;
+        }
+
+        .cursor {
+            display: inline-block;
+            width: 8px;
+            height: 1.1em;
+            background: var(--green);
+            vertical-align: middle;
+            animation: blink 0.8s step-end infinite;
+        }
+
+        @keyframes blink {
+            50% { opacity: 0; }
+        }
+
+        .error { color: var(--red); }
+        .success { color: #56d364; }
+        .dir { color: #58a6ff; }
+        .file { color: var(--fg); }
+
+        #modal {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0,0,0,0.85);
+            display: none;
+            align-items: center;
+            justify-content: center;
+            z-index: 1000;
+        }
+
+        #editor {
+            width: 80%;
+            height: 70%;
+            background: #161b22;
+            border: 2px solid #58a6ff;
+            border-radius: 8px;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+
+        #editor-header {
+            background: #21262d;
+            padding: 8px 12px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid #30363d;
+        }
+
+        #editor-body {
+            flex: 1;
+            padding: 12px;
+        }
+
+        #editor-textarea {
+            width: 100%;
+            height: 100%;
+            background: #0d1117;
+            color: var(--fg);
+            border: none;
+            font-family: inherit;
+            font-size: 14px;
+            resize: none;
+            outline: none;
+        }
+
+        #editor-footer {
+            background: #21262d;
+            padding: 8px;
+            text-align: right;
+        }
+    </style>
+</head>
+<body>
+    <div id="toolbar">
+        <button onclick="importSession()">Import Session</button>
+        <button onclick="exportSession()">Export Session</button>
+        <button onclick="resetSession()">Reset Session</button>
+        <button onclick="downloadSnapshot()">Télécharger Snapshot</button>
+        <button onclick="loadSnapshotPrompt()">Charger Snapshot</button>
+    </div>
+
+    <div id="terminal">
+        <div id="output"></div>
+        <div id="input-line">
+            <span id="prompt">user@virtual-pc:/$</span>
+            <input id="input" type="text" autocomplete="off" spellcheck="false">
+        </div>
+    </div>
+
+    <div id="modal">
+        <div id="editor">
+            <div id="editor-header">
+                <span id="editor-filename">nano fichier.txt</span>
+                <span>Ctrl+S : Sauvegarder | Ctrl+Q : Quitter</span>
+            </div>
+            <div id="editor-body">
+                <textarea id="editor-textarea" spellcheck="false"></textarea>
+            </div>
+            <div id="editor-footer">
+                <button onclick="closeEditor(false)">Annuler</button>
+                <button onclick="closeEditor(true)">Sauvegarder</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // ====================== ARCHITECTURE ======================
+        // Virtual File System
+        let fs = {
+            '/': {
+                type: 'dir',
+                children: {},
+                perms: '755',
+                owner: 'root',
+                group: 'root',
+                mtime: Date.now()
+            }
+        };
+
+        // Initial filesystem structure
+        function initFilesystem() {
+            createDir('/home');
+            createDir('/home/user');
+            createDir('/bin');
+            createDir('/etc');
+            createDir('/tmp');
+            createDir('/var');
+            createDir('/root');
+
+            // Create some basic files
+            writeFile('/etc/hostname', 'virtual-pc');
+            writeFile('/etc/passwd', 'root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:User,,,:/home/user:/bin/sh');
+            writeFile('/etc/group', 'root:x:0:\nuser:x:1000:');
+            
+            writeFile('/home/user/.bashrc', '# Virtual Linux config\nPS1="\\[\\033[01;32m\\]\\u@\\h\\[\\033[00m\\]:\\[\\033[01;34m\\]\\w\\[\\033[00m\\]$ "');
+            writeFile('/bin/ls', '[builtin]');
+            writeFile('/bin/cat', '[builtin]');
+            
+            // Sample files
+            writeFile('/home/user/README.txt', 'Bienvenue dans le terminal Linux virtuel !\n\nEssayez les commandes classiques.');
+        }
+
+        // State
+        let currentPath = '/home/user';
+        let currentUser = 'user';
+        let users = {
+            'root': { uid: 0, gid: 0, home: '/root', password: 'root' },
+            'user': { uid: 1000, gid: 1000, home: '/home/user', password: 'user' }
+        };
+        let env = {
+            'HOME': '/home/user',
+            'PWD': '/home/user',
+            'PATH': '/bin:/usr/bin:/usr/local/bin',
+            'USER': 'user',
+            'HOSTNAME': 'virtual-pc',
+            'SHELL': '/bin/sh'
+        };
+        let aliases = {};
+        let history = [];
+        let historyIndex = -1;
+        let currentCommandBuffer = '';
+        
+        let currentEditorFile = null;
+        let editorCallback = null;
+
+        // ====================== VFS HELPERS ======================
+        function normalizePath(path) {
+            if (!path) return currentPath;
+            if (path.startsWith('/')) return path;
+            if (path === '.') return currentPath;
+            if (path === '..') {
+                const parts = currentPath.split('/').filter(Boolean);
+                parts.pop();
+                return '/' + parts.join('/');
+            }
+            return currentPath === '/' ? '/' + path : currentPath + '/' + path;
+        }
+
+        function getNode(path) {
+            const parts = path.split('/').filter(Boolean);
+            let node = fs['/'];
+            for (let part of parts) {
+                if (!node.children || !node.children[part]) return null;
+                node = node.children[part];
+            }
+            return node;
+        }
+
+        function createDir(path) {
+            const parentPath = path.substring(0, path.lastIndexOf('/')) || '/';
+            const name = path.substring(path.lastIndexOf('/') + 1);
+            const parent = getNode(parentPath);
+            if (!parent || parent.type !== 'dir') return false;
+            
+            parent.children[name] = {
+                type: 'dir',
+                children: {},
+                perms: '755',
+                owner: currentUser,
+                group: 'user',
+                mtime: Date.now()
+            };
+            return true;
+        }
+
+        function writeFile(path, content) {
+            const parentPath = path.substring(0, path.lastIndexOf('/')) || '/';
+            const name = path.substring(path.lastIndexOf('/') + 1);
+            const parent = getNode(parentPath);
+            if (!parent) return false;
+
+            parent.children[name] = {
+                type: 'file',
+                content: content || '',
+                perms: '644',
+                owner: currentUser,
+                group: 'user',
+                mtime: Date.now()
+            };
+            return true;
+        }
+
+        function readFile(path) {
+            const node = getNode(path);
+            if (!node || node.type !== 'file') return null;
+            return node.content;
+        }
+
+        function listDir(path) {
+            const node = getNode(path);
+            if (!node || node.type !== 'dir') return [];
+            return Object.keys(node.children || {});
+        }
+
+        // ====================== PERMISSIONS ======================
+        function hasPermission(node, action) {
+            if (currentUser === 'root') return true;
+            const perm = node.perms || '644';
+            // Very simplified
+            return true;
+        }
+
+        // ====================== OUTPUT ======================
+        const output = document.getElementById('output');
+        const inputEl = document.getElementById('input');
+        const promptEl = document.getElementById('prompt');
+
+        function print(text, className = '') {
+            const line = document.createElement('div');
+            line.className = `line ${className}`;
+            line.textContent = text;
+            output.appendChild(line);
+            output.scrollTop = output.scrollHeight;
+        }
+
+        function printHTML(html) {
+            const line = document.createElement('div');
+            line.className = 'line';
+            line.innerHTML = html;
+            output.appendChild(line);
+            output.scrollTop = output.scrollHeight;
+        }
+
+        function updatePrompt() {
+            const userColor = currentUser === 'root' ? '#ff5555' : '#39ff14';
+            promptEl.innerHTML = `<span style="color:${userColor}">${currentUser}</span>@${env.HOSTNAME}:${currentPath}$`;
+        }
+
+        // ====================== COMMAND EXECUTION ======================
+        function executeCommand(line) {
+            if (!line.trim()) return;
+            
+            history.push(line);
+            historyIndex = history.length;
+            
+            print(promptEl.textContent + ' ' + line);
+            
+            // Very basic pipe support
+            if (line.includes('|')) {
+                const parts = line.split('|').map(p => p.trim());
+                let input = '';
+                for (let i = 0; i < parts.length; i++) {
+                    const cmd = parts[i] + (i < parts.length - 1 ? ' ' + (input ? '<(echo "' + input.replace(/"/g, '\\"') + '")' : '') : '');
+                    input = runSingleCommand(parts[i], input);
+                }
+                return;
+            }
+            
+            runSingleCommand(line);
+        }
+
+        function runSingleCommand(line, pipedInput = '') {
+            const trimmed = line.trim();
+            if (!trimmed) return '';
+            
+            let [cmd, ...args] = trimmed.split(/\s+/);
+            
+            // Alias expansion
+            if (aliases[cmd]) {
+                cmd = aliases[cmd];
+            }
+            
+            let output = '';
+            
+            switch (cmd) {
+                case 'ls':
+                    output = lsCommand(args);
+                    break;
+                case 'll':
+                    output = lsCommand(['-l', ...args]);
+                    break;
+                case 'pwd':
+                    output = currentPath || '/';
+                    break;
+                case 'cd':
+                    output = cdCommand(args[0]);
+                    break;
+                case 'mkdir':
+                    output = mkdirCommand(args);
+                    break;
+                case 'touch':
+                    output = touchCommand(args);
+                    break;
+                case 'rm':
+                    output = rmCommand(args);
+                    break;
+                case 'cat':
+                    output = catCommand(args);
+                    break;
+                case 'echo':
+                    output = args.join(' ').replace(/\$(\w+)/g, (m, v) => env[v] || '');
+                    break;
+                case 'clear':
+                    output.clear();
+                    return '';
+                case 'history':
+                    output = history.map((h, i) => `${i+1}  ${h}`).join('\n');
+                    break;
+                case 'help':
+                    output = `Commandes disponibles : ls, pwd, cd, mkdir, touch, rm, cat, echo, nano, tree, whoami, date, ps, env...`;
+                    break;
+                case 'whoami':
+                    output = currentUser;
+                    break;
+                case 'date':
+                    output = new Date().toString();
+                    break;
+                case 'uname':
+                    output = 'Linux virtual-pc 6.6.0 x86_64 GNU/Linux';
+                    break;
+                case 'hostname':
+                    output = env.HOSTNAME;
+                    break;
+                case 'env':
+                    output = Object.entries(env).map(([k,v]) => `${k}=${v}`).join('\n');
+                    break;
+                case 'export':
+                    exportCommand(args);
+                    break;
+                case 'nano':
+                case 'edit':
+                    nanoCommand(args[0]);
+                    return '';
+                case 'tree':
+                    output = treeCommand();
+                    break;
+                case 'ps':
+                    output = 'PID TTY     TIME CMD\n1   pts/0   00:00:00 sh\n' + Math.floor(Math.random()*100) + ' pts/0 00:00:00 bash';
+                    break;
+                case 'su':
+                    suCommand(args[0]);
+                    return '';
+                default:
+                    if (cmd) {
+                        output = `bash: ${cmd}: commande introuvable`;
+                    }
+            }
+            
+            if (output) print(output);
+            return output;
+        }
+
+        function lsCommand(args) {
+            let path = currentPath;
+            let long = false;
+            
+            if (args.includes('-l')) long = true;
+            
+            const dir = getNode(path);
+            if (!dir) return 'ls: cannot access';
+            
+            let result = [];
+            const entries = Object.entries(dir.children || {});
+            
+            for (let [name, node] of entries) {
+                if (long) {
+                    const type = node.type === 'dir' ? 'd' : '-';
+                    result.push(`${type}rwxr-xr-x 1 ${node.owner} ${node.group} ${node.content ? node.content.length : 0} ${new Date(node.mtime).toLocaleDateString()} ${name}`);
+                } else {
+                    result.push(name + (node.type === 'dir' ? '/' : ''));
+                }
+            }
+            
+            return result.join('\n');
+        }
+
+        function cdCommand(target) {
+            if (!target) {
+                currentPath = env.HOME;
+            } else {
+                const newPath = normalizePath(target);
+                const node = getNode(newPath);
+                if (node && node.type === 'dir') {
+                    currentPath = newPath;
+                    env.PWD = newPath;
+                } else {
+                    return `cd: no such directory: ${target}`;
+                }
+            }
+            updatePrompt();
+            return '';
+        }
+
+        function mkdirCommand(args) {
+            for (let dir of args) {
+                const full = normalizePath(dir);
+                createDir(full);
+            }
+            return '';
+        }
+
+        function touchCommand(args) {
+            for (let f of args) {
+                const full = normalizePath(f);
+                writeFile(full, '');
+            }
+            return '';
+        }
+
+        function rmCommand(args) {
+            print('rm simulated (files are kept in memory)');
+            return '';
+        }
+
+        function catCommand(args) {
+            if (!args.length) return '';
+            const content = readFile(normalizePath(args[0]));
+            return content !== null ? content : `cat: ${args[0]}: No such file`;
+        }
+
+        function treeCommand() {
+            return '.\n├── home\n│   └── user\n│       └── README.txt\n├── etc\n│   └── hostname\n└── bin';
+        }
+
+        function exportCommand(args) {
+            if (!args.length) return;
+            const eq = args[0].indexOf('=');
+            if (eq === -1) return;
+            const key = args[0].substring(0, eq);
+            const val = args[0].substring(eq + 1);
+            env[key] = val;
+        }
+
+        function nanoCommand(file) {
+            if (!file) {
+                print('nano: missing filename');
+                return;
+            }
+            const fullPath = normalizePath(file);
+            let content = readFile(fullPath) || '';
+            
+            currentEditorFile = fullPath;
+            document.getElementById('editor-filename').textContent = `nano ${file}`;
+            document.getElementById('editor-textarea').value = content;
+            document.getElementById('modal').style.display = 'flex';
+            
+            setTimeout(() => {
+                document.getElementById('editor-textarea').focus();
+            }, 100);
+        }
+
+        function closeEditor(save) {
+            const modal = document.getElementById('modal');
+            if (save && currentEditorFile) {
+                const content = document.getElementById('editor-textarea').value;
+                writeFile(currentEditorFile, content);
+                print(`Fichier ${currentEditorFile} sauvegardé.`, 'success');
+            }
+            modal.style.display = 'none';
+        }
+
+        function suCommand(user) {
+            if (!user) user = 'root';
+            if (users[user]) {
+                currentUser = user;
+                print(`Switched to ${user}`, 'success');
+                updatePrompt();
+            } else {
+                print('su: user not found');
+            }
+        }
+
+        // ====================== KEYBOARD HANDLING ======================
+        function setupInput() {
+            inputEl.addEventListener('keydown', function(e) {
+                if (e.key === 'Enter') {
+                    const cmd = inputEl.value.trim();
+                    if (cmd) executeCommand(cmd);
+                    inputEl.value = '';
+                } 
+                else if (e.key === 'Tab') {
+                    e.preventDefault();
+                    // Simple autocompletion
+                    const current = inputEl.value.trim();
+                    if (current) {
+                        const completions = ['ls', 'cd', 'pwd', 'cat', 'nano', 'echo', 'tree', 'clear'];
+                        const match = completions.find(c => c.startsWith(current));
+                        if (match) {
+                            inputEl.value = match + ' ';
+                        }
+                    }
+                } 
+                else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    if (history.length > 0) {
+                        historyIndex = Math.max(0, historyIndex - 1);
+                        inputEl.value = history[historyIndex] || '';
+                    }
+                } 
+                else if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    historyIndex = Math.min(history.length, historyIndex + 1);
+                    inputEl.value = historyIndex < history.length ? history[historyIndex] : '';
+                }
+            });
+        }
+
+        // ====================== SESSION MANAGEMENT ======================
+        function exportSession() {
+            const snapshot = {
+                filesystem: fs,
+                currentPath: currentPath,
+                currentUser: currentUser,
+                env: env,
+                aliases: aliases,
+                history: history,
+                users: users
+            };
+            const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(snapshot, null, 2));
+            const downloadAnchor = document.createElement('a');
+            downloadAnchor.setAttribute("href", dataStr);
+            downloadAnchor.setAttribute("download", "linux-virtual-session.json");
+            document.body.appendChild(downloadAnchor);
+            downloadAnchor.click();
+            downloadAnchor.remove();
+        }
+
+        function importSession() {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.accept = '.json';
+            input.onchange = e => {
+                const file = e.target.files[0];
+                const reader = new FileReader();
+                reader.onload = function(ev) {
+                    try {
+                        const data = JSON.parse(ev.target.result);
+                        if (data.filesystem) fs = data.filesystem;
+                        if (data.currentPath) currentPath = data.currentPath;
+                        if (data.currentUser) currentUser = data.currentUser;
+                        if (data.env) env = data.env;
+                        if (data.aliases) aliases = data.aliases;
+                        if (data.history) history = data.history;
+                        if (data.users) users = data.users;
+                        updatePrompt();
+                        print('Session restaurée avec succès !', 'success');
+                    } catch (err) {
+                        print('Erreur lors de l\'import du snapshot', 'error');
+                    }
+                };
+                reader.readAsText(file);
+            };
+            input.click();
+        }
+
+        function resetSession() {
+            if (confirm('Réinitialiser complètement la session ?')) {
+                location.reload();
+            }
+        }
+
+        function downloadSnapshot() {
+            exportSession();
+        }
+
+        function loadSnapshotPrompt() {
+            importSession();
+        }
+
+        // ====================== INITIALIZATION ======================
+        function boot() {
+            initFilesystem();
+            
+            // Welcome
+            print('=== Linux Virtual Terminal v1.0 ===', 'success');
+            print('Bienvenue sur virtual-pc. Tapez "help" pour commencer.');
+            print('');
+            
+            updatePrompt();
+            setupInput();
+            
+            // Focus input
+            inputEl.focus();
+            
+            // Demo content
+            writeFile('/home/user/example.txt', 'Ceci est un fichier de démonstration.\nLe terminal est entièrement fonctionnel en JavaScript.');
+        }
+
+        // Keyboard shortcuts for modal
+        document.addEventListener('keydown', function(e) {
+            if (document.getElementById('modal').style.display === 'flex') {
+                if (e.ctrlKey && e.key === 's') {
+                    e.preventDefault();
+                    closeEditor(true);
+                }
+                if (e.ctrlKey && e.key === 'q') {
+                    e.preventDefault();
+                    closeEditor(false);
+                }
+            }
+        });
+
+        // Boot the system
+        window.onload = boot;
+    </script>
+</body>
+</html>
